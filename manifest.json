@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.dgbooth.docker-status",
+  "name": "Docker Status",
+  "version": "1.0.0",
+  "author": "dgbooth",
+  "license": "MIT",
+  "description": "Running/total container count in the bar for a remote Docker host, checked over SSH; click for a dropdown listing every container by name and status.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Docker Status",
+    "description": "Polls `docker ps` on a remote host over SSH. Needs passwordless key-based SSH already set up to that host — this widget cannot prompt for a password.",
+    "category": "System",
+    "allowMultiple": true,
+    "defaultSection": "right",
+    "defaults": {
+      "sshTarget": "",
+      "dockerPath": "docker",
+      "refreshIntervalSec": 30,
+      "connectTimeoutSec": 5,
+      "showStopped": true,
+      "icon": "󰡨",
+      "panelWidth": 320
+    },
+    "schema": [
+      {
+        "key": "sshTarget",
+        "type": "string",
+        "label": "SSH target",
+        "defaultValue": "",
+        "description": "Host or ssh config alias for the Docker server, e.g. 'homelab-docker' or 'user@192.168.1.10'. Must already accept passwordless key-based login — this widget runs ssh non-interactively and cannot answer a password prompt."
+      },
+      {
+        "key": "dockerPath",
+        "type": "string",
+        "label": "docker command",
+        "defaultValue": "docker",
+        "description": "Command run on the remote host. Change this if 'docker' isn't on the login PATH there (e.g. '/usr/bin/docker'), or to point at a podman/nerdctl shim that speaks the same CLI."
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 10,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 30,
+        "description": "Each refresh is a new SSH connection, so this stays coarser than a local sensor poll."
+      },
+      {
+        "key": "connectTimeoutSec",
+        "type": "integer",
+        "label": "SSH connect timeout (seconds)",
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 5,
+        "description": "How long to wait for the SSH connection itself before giving up and showing a disconnected state."
+      },
+      {
+        "key": "showStopped",
+        "type": "boolean",
+        "label": "List stopped containers",
+        "defaultValue": true,
+        "description": "Include exited/stopped containers in the dropdown list. The bar's running/total count always reflects every container regardless of this setting."
+      },
+      {
+        "key": "icon",
+        "type": "string",
+        "label": "Bar glyph",
+        "defaultValue": "󰡨",
+        "description": "Empty draws no glyph, just the count."
+      },
+      {
+        "key": "panelWidth",
+        "type": "integer",
+        "label": "Panel width",
+        "min": 240,
+        "max": 600,
+        "step": 20,
+        "defaultValue": 320
+      }
+    ]
+  },
+  "repository": ""
+}
