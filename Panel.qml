@@ -82,6 +82,18 @@ Panel {
     var live = currentEntry()
     var entry = { id: root.moduleName }
     for (var k in live) if (k !== "id") entry[k] = live[k]
+    // Then layer this session's own local edits back on top. currentEntry()
+    // reads bar.shell.shellConfig, which only catches up with the previous
+    // save's disk write after a file-watcher round trip — not instantly. Two
+    // saves fired inside that window (e.g. edit sshTarget, then immediately
+    // toggle showStopped) would otherwise have the second save read a stale
+    // pre-write snapshot and silently revert the first change. root.settings
+    // is already fully up to date locally the moment a save happens, so it
+    // takes precedence over a possibly-stale disk read for anything this
+    // panel has touched, while still picking up truly external changes
+    // (a hand edit, a concurrent `omarchy bar set`) that live only reflects.
+    var local = root.settings || {}
+    for (var k2 in local) if (k2 !== "id") entry[k2] = local[k2]
     entry[key] = value
     // Applied locally first so the panel reflects the change on the click
     // itself; the shell.json write comes back through the bar as the same
