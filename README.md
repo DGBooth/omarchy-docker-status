@@ -100,6 +100,26 @@ Boolean/integer values are fine as plain strings on the command line — the
 plugin coerces them itself (`omarchy bar set` writes everything as a JSON
 string unless you pass `--json`), same convention the first-party widgets use.
 
+## Removal
+
+```
+omarchy plugin remove io.github.dgbooth.docker-status
+```
+
+This disables the widget, drops it from the bar, and deletes the plugin
+folder — no backup copy is kept for a git-managed install like this one (the
+code still lives in its git history/remote if you ever want it back).
+
+That command only touches the plugin's own folder, so it leaves everything
+from Setup in place. To undo those parts too:
+
+- **The dedicated key** — `rm ~/.ssh/omarchy-docker-status ~/.ssh/omarchy-docker-status.pub`
+- **The alias** — delete its `Host` block from `~/.ssh/config`
+- **Access on the Docker host** — remove the matching line from
+  `~/.ssh/authorized_keys` there, if you don't want that key trusted anymore
+
+None of that is required to remove the plugin — only to fully undo Setup.
+
 ## Notes on the remote command
 
 `docker ps -a --format '{{.Names}}@{{.State}}@{{.Status}}'` runs over SSH.
