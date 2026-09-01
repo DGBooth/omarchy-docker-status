@@ -55,6 +55,23 @@ Item {
       lastError = "No SSH target configured"
       return
     }
+    // Both settings end up as raw ssh argv, which ssh itself then flattens
+    // into a single string for the remote login shell to re-parse (see the
+    // comment on the command below). Reject anything outside a strict
+    // allow-list up front rather than trying to quote it for that trip —
+    // fail closed instead of running ssh with a value that could be
+    // misread as an option locally, or reassembled into extra commands
+    // remotely.
+    if (!Model.isValidSshTarget(target)) {
+      connected = false
+      lastError = "Invalid SSH target — check the sshTarget setting"
+      return
+    }
+    if (!Model.isValidDockerPath(dockerPath)) {
+      connected = false
+      lastError = "Invalid docker command path — check the dockerPath setting"
+      return
+    }
     if (psProcess.running) return
     // ssh reconstructs the remote command by joining every argument after the
     // host with a single space, then hands the result to the login shell to
@@ -64,11 +81,17 @@ Item {
     // the same three fields without needing any quoting to survive that trip:
     // it's inert to shell word-splitting/globbing, and not a legal character
     // in a container name, so it can't collide with real field content there.
+    //
+    // The "--" ahead of target is a second line of defense (on top of
+    // isValidSshTarget rejecting a leading '-') against target being parsed
+    // as an ssh option rather than a destination — confirmed locally that
+    // this build of ssh honors it as an explicit end-of-options marker.
     psProcess.command = [
       "ssh",
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=" + connectTimeoutSec,
       "-o", "StrictHostKeyChecking=accept-new",
+      "--",
       target,
       dockerPath, "ps", "-a", "--format", "{{.Names}}@{{.State}}@{{.Status}}"
     ]
@@ -80,8 +103,16 @@ Item {
     pollWatchdog.restart()
   }
 
+  // A hostile or just very busy remote host could return far more output
+  // than any real `docker ps` needs to — cap the whole payload before it
+  // even gets split into lines, on top of parseContainers' own per-row and
+  // per-field caps, so one poll can't hold an unbounded string in memory.
+  readonly property int maxRawOutputLength: 262144 // 256 KiB
+
   function applyOutput(raw) {
-    var parsed = Model.sortContainers(Model.parseContainers(raw))
+    var text = String(raw || "")
+    if (text.length > maxRawOutputLength) text = text.substring(0, maxRawOutputLength)
+    var parsed = Model.sortContainers(Model.parseContainers(text))
     containers = parsed
     totalCount = parsed.length
     runningCount = Model.runningCount(parsed)
@@ -117,7 +148,23 @@ Item {
     id: pollWatchdog
     interval: (root.connectTimeoutSec + 10) * 1000
     repeat: false
-    onTriggered: if (psProcess.running) psProcess.running = false
+    // running = false asks nicely (SIGTERM) but doesn't guarantee the
+    // process actually exits — a wedged ssh (stuck in a blocking syscall
+    // during e.g. a network partition) can just not respond to that, which
+    // then wedges every future refresh() too, forever, via the
+    // `if (psProcess.running) return` guard above. killEscalation below
+    // force-kills it if the polite request didn't land.
+    onTriggered: if (psProcess.running) {
+      psProcess.running = false
+      killEscalation.restart()
+    }
+  }
+
+  Timer {
+    id: killEscalation
+    interval: 3000
+    repeat: false
+    onTriggered: if (psProcess.running) psProcess.signal(9) // SIGKILL
   }
 
   Process {

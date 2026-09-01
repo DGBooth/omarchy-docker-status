@@ -8,7 +8,7 @@ container by name and status, worst-first.
 
 This widget runs `ssh` non-interactively and can never answer a password
 prompt, so passwordless key-based auth to the Docker host has to exist
-*before* the plugin is configured. Six steps, all done once:
+*before* the plugin is configured. Seven steps, all done once:
 
 1. **Generate a dedicated key** (no passphrase — a locked key is no more
    usable non-interactively than a password is):
@@ -61,7 +61,26 @@ prompt, so passwordless key-based auth to the Docker host has to exist
    group there, or point the plugin's `dockerPath` setting at a wrapper that
    handles elevation itself.
 
-6. **Enable the plugin and point it at the host:**
+6. **(Recommended) Restrict what the key can actually do.** `docker`-group
+   membership is effectively root-equivalent on that host — anyone who can
+   run `docker` can mount the host filesystem into a container and read or
+   write anything as root — so a stolen passphraseless key that only ever
+   *needs* to run `docker ps` is disproportionately powerful as-is. A
+   hardware-backed key (FIDO/agent, touch-required) doesn't fit here: this
+   widget polls unattended every `refreshIntervalSec`, and a key that needs
+   a physical touch on every connection defeats that. What does fit is a
+   forced command on the *host*, scoped to this one key regardless of what
+   the account could otherwise do interactively — edit the key's existing
+   line in `~/.ssh/authorized_keys` there to prepend:
+   ```
+   command="docker ps -a --format '{{.Names}}@{{.State}}@{{.Status}}'",no-pty,no-agent-forwarding,no-X11-forwarding,no-port-forwarding
+   ```
+   (`ssh-copy-id` won't add this for you.) With it in place, this key can run
+   *only* that exact command, full stop — it stops mattering what actually
+   authenticates with it. If you ever change `dockerPath`, update the forced
+   command to match; it's independent of the plugin's own setting.
+
+7. **Enable the plugin and point it at the host:**
    ```
    omarchy plugin enable io.github.dgbooth.docker-status --section right
    omarchy bar set io.github.dgbooth.docker-status sshTarget mydockerhost
@@ -73,8 +92,8 @@ prompt, so passwordless key-based auth to the Docker host has to exist
 
 | Key | Default | Description |
 |---|---|---|
-| `sshTarget` | *(empty)* | SSH host or `~/.ssh/config` alias, e.g. `mydockerhost` or `user@host`. See Setup above. |
-| `dockerPath` | `docker` | Command run on the remote host. |
+| `sshTarget` | *(empty)* | SSH host or `~/.ssh/config` alias, e.g. `mydockerhost` or `user@host`. See Setup above. Must start with a letter or digit and contain only `A-Za-z0-9._:@-`; rejected otherwise (shows "Invalid SSH target" rather than running ssh with it). |
+| `dockerPath` | `docker` | Command run on the remote host. Letters, digits, `. / _ -` only; rejected otherwise (shows "Invalid docker command path"). |
 | `refreshIntervalSec` | `30` | Each refresh is a fresh SSH connection, so this is coarser than a local sensor poll. |
 | `connectTimeoutSec` | `5` | How long to wait for the SSH handshake before treating the host as unreachable. |
 | `showStopped` | `true` | Include exited containers in the dropdown. The bar's count always reflects every container regardless. |
@@ -129,3 +148,22 @@ space and handing the result to the login shell to re-parse, so a
 whitespace-containing `--format` value gets re-split into stray positional
 arguments on the other end — `@` needs no quoting to survive that trip and
 isn't a legal character in a container name.
+
+That same flattening is why `sshTarget` and `dockerPath` are validated
+against a strict allow-list rather than quoted for the trip (see the Settings
+table above) — a value able to smuggle shell metacharacters through it would
+let a maliciously-set `dockerPath` inject additional commands into what the
+remote shell executes. `sshTarget` is further guarded against being read as
+an `ssh` option rather than a destination (a value starting with `-`) both by
+that same allow-list and by a literal `--` placed ahead of it in the local
+`ssh` invocation. Output from the remote command is capped too: at most 500
+containers are parsed per poll and any single field is truncated past 200
+characters, so a hostile or just very verbose host can't turn one refresh
+into unbounded memory use.
+
+A poll that hangs past `connectTimeoutSec + 10` seconds is asked to stop
+(`SIGTERM`); if it's still running 3 seconds later it's force-killed
+(`SIGKILL`) rather than left to wedge every future refresh. That only
+governs the local `ssh` client, though — it can't guarantee anything about
+cleanup on the remote host if the connection drops mid-command, which is why
+the forced-command restriction in step 6 above matters independently of it.

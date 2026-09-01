@@ -2,6 +2,49 @@
 // the SSH/process plumbing in Service.qml and the layout in Panel.qml don't
 // have to carry string-wrangling alongside them.
 
+// --- Validation for settings that end up as raw ssh argv and are then
+// flattened by ssh into a single string for the remote login shell to
+// re-parse (see refresh() in Service.qml). Both are allow-listed rather than
+// quoted/escaped: quoting a value that's about to be joined back into one
+// string by ssh, then re-split by a shell this plugin doesn't control, is
+// exactly the kind of boundary that's easy to get subtly wrong. Reject
+// anything outside the safe set instead of trying to make it safe.
+
+// Must start with an alphanumeric so a value can never be mistaken for an
+// ssh option by beginning with '-' (classic argument-injection foot-gun for
+// any tool that forwards user input as a bare positional arg) — refresh()
+// also puts a literal "--" ahead of the target as belt-and-braces. The rest
+// of the set covers plain hostnames, dotted domains, user@host, and
+// ~/.ssh/config aliases.
+var SSH_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/
+
+function isValidSshTarget(target) {
+  return SSH_TARGET_RE.test(String(target))
+}
+
+// dockerPath is meant to be a literal executable path or name, nothing
+// else — no spaces, quotes, or shell metacharacters, since it's one of the
+// arguments ssh flattens into a single string and hands to the remote login
+// shell to re-parse.
+var DOCKER_PATH_RE = /^[A-Za-z0-9_./-]+$/
+
+function isValidDockerPath(path) {
+  return DOCKER_PATH_RE.test(String(path))
+}
+
+// A hostile or merely very busy remote host could return an unbounded
+// amount of `docker ps` output. Cap both how many containers get parsed and
+// how long any single field can be, so one poll can't turn into an
+// unbounded array of huge strings sitting in memory and rendered into the
+// dropdown.
+var MAX_CONTAINERS = 500
+var MAX_FIELD_LENGTH = 200
+
+function truncateField(value) {
+  var s = String(value)
+  return s.length > MAX_FIELD_LENGTH ? s.substring(0, MAX_FIELD_LENGTH - 1) + "…" : s
+}
+
 // Severity scale shared by a single container and by the aggregate bar
 // readout: 0 = fine, 1 = worth a glance (starting/paused/created/restarting),
 // 2 = down (exited, dead) or actively unhealthy.
@@ -26,16 +69,16 @@ function severityFor(state, status) {
 function parseContainers(raw) {
   var lines = String(raw || "").split("\n")
   var out = []
-  for (var i = 0; i < lines.length; i++) {
+  for (var i = 0; i < lines.length && out.length < MAX_CONTAINERS; i++) {
     var line = lines[i]
     if (line.trim() === "") continue
     var parts = line.split("@")
     if (parts.length < 3) continue
-    var name = parts[0]
-    var state = parts[1]
+    var name = truncateField(parts[0])
+    var state = truncateField(parts[1])
     // A status message could in principle contain "@"; any extra split
     // fields fold back into status rather than being silently dropped.
-    var status = parts.slice(2).join("@")
+    var status = truncateField(parts.slice(2).join("@"))
     out.push({
       name: name,
       state: state,

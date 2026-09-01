@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.dgbooth.docker-status",
   "name": "Docker Status",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "dgbooth",
   "license": "MIT",
   "description": "Running/total container count in the bar for a remote Docker host, checked over SSH; click for a dropdown listing every container by name and status.",
