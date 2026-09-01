@@ -410,6 +410,20 @@ Panel {
               }
             }
           }
+
+          // The bar's count covers every container; the list is capped. Say
+          // so rather than letting the two quietly disagree.
+          Text {
+            visible: docker.listTruncated
+            width: parent.width
+            textFormat: Text.PlainText
+            text: "Showing the first " + docker.containers.length + " of " + docker.totalCount + " containers."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+          }
         }
       }
     }

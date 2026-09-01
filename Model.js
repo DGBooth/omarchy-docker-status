@@ -66,14 +66,25 @@ function severityFor(state, status) {
 // and needs no shell quoting to survive the ssh round trip (see Service.qml),
 // which is why it was picked over a tab. A trailing blank line from the final
 // newline is dropped rather than parsed into a phantom row.
+// Returns a summary rather than a bare array: `containers` is capped at
+// MAX_CONTAINERS for display, but `total`/`running` are counted across every
+// row the host reported, so the bar's count stays truthful on a host with
+// more containers than the list will render. Counting is done inline while
+// scanning — past the cap no per-container object or truncated string is
+// built, so the memory bound still holds.
 function parseContainers(raw) {
   var lines = String(raw || "").split("\n")
   var out = []
-  for (var i = 0; i < lines.length && out.length < MAX_CONTAINERS; i++) {
+  var total = 0
+  var running = 0
+  for (var i = 0; i < lines.length; i++) {
     var line = lines[i]
     if (line.trim() === "") continue
     var parts = line.split("@")
     if (parts.length < 3) continue
+    total++
+    if (String(parts[1]).toLowerCase() === "running") running++
+    if (out.length >= MAX_CONTAINERS) continue
     var name = truncateField(parts[0])
     var state = truncateField(parts[1])
     // A status message could in principle contain "@"; any extra split
@@ -86,7 +97,7 @@ function parseContainers(raw) {
       severity: severityFor(state, status)
     })
   }
-  return out
+  return { containers: out, total: total, running: running, truncated: total > out.length }
 }
 
 // Worst-first, then alphabetical, so the containers that need attention are
@@ -110,8 +121,6 @@ function aggregateSeverityRatio(containers) {
   return Math.max(0, Math.min(1, weight / (containers.length * 2)))
 }
 
-function runningCount(containers) {
-  var n = 0
-  for (var i = 0; i < containers.length; i++) if (String(containers[i].state).toLowerCase() === "running") n++
-  return n
-}
+// Note: running/total counts come from parseContainers' summary rather than
+// from the (display-capped) container list, so they stay correct on a host
+// with more containers than the dropdown renders.

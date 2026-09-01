@@ -56,6 +56,13 @@ prompt, so passwordless key-based auth to the Docker host has to exist
    doesn't, fix SSH here first — the widget has no better diagnostics than
    this same command gives you, just a "disconnected" state in the bar.
 
+   This step is also what pins the host's key in `~/.ssh/known_hosts`, and
+   it isn't optional for that reason: the widget connects with
+   `StrictHostKeyChecking=yes`, so it refuses an unknown host outright
+   rather than trusting whatever answers first. Nobody is watching a
+   background poll, so there's no one there to do the trusting. Skip this
+   and the widget just reports "Host key verification failed".
+
 5. **Confirm the SSH user needs no `sudo` for docker** — `groups <user>` on
    the host should list `docker`. If it doesn't, either add the user to that
    group there, or point the plugin's `dockerPath` setting at a wrapper that
@@ -163,7 +170,13 @@ into unbounded memory use.
 
 A poll that hangs past `connectTimeoutSec + 10` seconds is asked to stop
 (`SIGTERM`); if it's still running 3 seconds later it's force-killed
-(`SIGKILL`) rather than left to wedge every future refresh. That only
-governs the local `ssh` client, though — it can't guarantee anything about
-cleanup on the remote host if the connection drops mid-command, which is why
-the forced-command restriction in step 6 above matters independently of it.
+(`SIGKILL`) rather than left to wedge every future refresh, and it's
+reported as a timeout rather than as whatever exit code a killed process
+happens to carry. That only governs the local `ssh` client, though — it
+can't guarantee anything about cleanup on the remote host if the connection
+drops mid-command, which is why the forced-command restriction in step 6
+above matters independently of it.
+
+At most 500 containers are listed in the dropdown; above that the panel says
+how many it's showing. The bar's running/total count is not capped — it
+reflects every container the host reported either way.

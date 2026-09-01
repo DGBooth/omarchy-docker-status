@@ -29,6 +29,15 @@ Item {
   property string lastError: ""
   property double lastUpdatedMs: 0
 
+  // True when the host reported more containers than the list will render.
+  // The bar's running/total still counts every one of them; only the
+  // dropdown is capped.
+  property bool listTruncated: false
+
+  // Set by the watchdog so onExited can tell "we killed this" apart from
+  // "ssh failed on its own" and report a timeout rather than a signal code.
+  property bool pollTimedOut: false
+
   readonly property string target: String(setting("sshTarget", "")).trim()
   readonly property string dockerPath: {
     var p = String(setting("dockerPath", "docker")).trim()
@@ -73,6 +82,7 @@ Item {
       return
     }
     if (psProcess.running) return
+    pollTimedOut = false
     // ssh reconstructs the remote command by joining every argument after the
     // host with a single space, then hands the result to the login shell to
     // re-parse — so a tab-separated --format value arrives back-split into
@@ -86,11 +96,19 @@ Item {
     // isValidSshTarget rejecting a leading '-') against target being parsed
     // as an ssh option rather than a destination — confirmed locally that
     // this build of ssh honors it as an explicit end-of-options marker.
+    //
+    // StrictHostKeyChecking=yes, not accept-new: accept-new would silently
+    // trust an unknown host key on first contact, which is TOFU with
+    // nothing doing the trusting — nobody is watching a background poll.
+    // Setup step 4 has the user make a real connection by hand first, which
+    // is what pins the key in known_hosts, so by the time this runs there's
+    // nothing left to accept. If that step was skipped this fails closed
+    // with "Host key verification failed", which names the actual problem.
     psProcess.command = [
       "ssh",
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=" + connectTimeoutSec,
-      "-o", "StrictHostKeyChecking=accept-new",
+      "-o", "StrictHostKeyChecking=yes",
       "--",
       target,
       dockerPath, "ps", "-a", "--format", "{{.Names}}@{{.State}}@{{.Status}}"
@@ -109,23 +127,39 @@ Item {
   // per-field caps, so one poll can't hold an unbounded string in memory.
   readonly property int maxRawOutputLength: 262144 // 256 KiB
 
+  // stderr gets the same treatment for the same reason — StdioCollector has
+  // no size limit of its own, so trimming and splitting an unbounded string
+  // just to read its first line would multiply a flood into a large array.
+  readonly property int maxStderrLength: 8192
+
   function applyOutput(raw) {
     var text = String(raw || "")
     if (text.length > maxRawOutputLength) text = text.substring(0, maxRawOutputLength)
-    var parsed = Model.sortContainers(Model.parseContainers(text))
-    containers = parsed
-    totalCount = parsed.length
-    runningCount = Model.runningCount(parsed)
+    var parsed = Model.parseContainers(text)
+    containers = Model.sortContainers(parsed.containers)
+    // Counted across every row the host reported, not just the ones the
+    // list renders, so the bar stays truthful past the display cap.
+    totalCount = parsed.total
+    runningCount = parsed.running
+    listTruncated = parsed.truncated
     connected = true
     everConnected = true
     lastError = ""
     lastUpdatedMs = Date.now()
   }
 
+  function applyTimeout() {
+    connected = false
+    lastUpdatedMs = Date.now()
+    lastError = "Timed out after " + (connectTimeoutSec + 10) + "s — no response from " + target
+  }
+
   function applyFailure(exitCode, stderrText) {
     connected = false
     lastUpdatedMs = Date.now()
-    var text = String(stderrText || "").trim()
+    var text = String(stderrText || "")
+    if (text.length > maxStderrLength) text = text.substring(0, maxStderrLength)
+    text = text.trim()
     if (text === "") text = "ssh exited with code " + exitCode
     // ssh's own diagnostics are already terse ("Connection refused",
     // "Permission denied (publickey)."); anything from docker itself on a
@@ -155,6 +189,7 @@ Item {
     // `if (psProcess.running) return` guard above. killEscalation below
     // force-kills it if the polite request didn't land.
     onTriggered: if (psProcess.running) {
+      root.pollTimedOut = true
       psProcess.running = false
       killEscalation.restart()
     }
@@ -173,9 +208,19 @@ Item {
     command: []
     stdout: StdioCollector { id: psStdout; waitForEnd: true }
     stderr: StdioCollector { id: psStderr; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       pollWatchdog.stop()
-      if (exitCode === 0) root.applyOutput(psStdout.text)
+      // Disarm the escalation too: if the polite stop worked, this timer is
+      // still armed, and the next poll can easily start inside its 3s
+      // window — at which point it would fire and SIGKILL a healthy call.
+      killEscalation.stop()
+      // A process killed by a signal reports CrashExit with an exitCode
+      // that carries no meaning (notably, it is not guaranteed non-zero),
+      // so checking the code alone could read a killed poll as a clean one
+      // and parse whatever partial stdout it left behind as a real result.
+      // Same check the first-party widgets use.
+      if (exitCode === 0 && exitStatus === 0) root.applyOutput(psStdout.text)
+      else if (root.pollTimedOut) root.applyTimeout()
       else root.applyFailure(exitCode, psStderr.text)
     }
   }

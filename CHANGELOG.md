@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.3
+
+Follow-up review of the 1.0.2 hardening, which turned up two bugs in it:
+
+- Fixed the kill-escalation timer never being disarmed on a normal exit. If
+  the polite stop worked, the timer stayed armed, and a poll starting inside
+  its 3-second window would be SIGKILLed despite being perfectly healthy —
+  one timeout cascading into a second, spurious failure.
+- Fixed `onExited` ignoring `exitStatus`. A process killed by a signal
+  reports `CrashExit` with an exit code that carries no meaning and is not
+  guaranteed non-zero, so a killed poll could be read as a clean one and
+  have its partial stdout parsed as a real result — showing a bogus
+  container count as "connected" right after a timeout. A watchdog kill is
+  now reported as a timeout rather than as a signal code.
+- `StrictHostKeyChecking` is now `yes` rather than `accept-new`, which
+  silently trusted an unknown host key on first contact. Setup step 4 (the
+  manual verification connection) is what pins the key, and the README now
+  says so; skipping it fails closed with "Host key verification failed"
+  instead of trusting whatever answers.
+- stderr is now truncated before being trimmed and split, matching what
+  stdout already got — `StdioCollector` has no size limit of its own.
+- Running/total counts are now taken across every container the host
+  reported rather than the display-capped list, so the bar stays accurate
+  above 500 containers; the dropdown says how many of the total it's
+  showing when the cap applies.
+
 ## 1.0.2
 
 Security hardening following a review of the SSH/process handling:
