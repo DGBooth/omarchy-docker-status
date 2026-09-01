@@ -2,6 +2,36 @@
 // the SSH/process plumbing in Service.qml and the layout in Panel.qml don't
 // have to carry string-wrangling alongside them.
 
+// --- Setting coercion. `omarchy bar set` writes every value as a JSON
+// string unless --json is passed, and a hand-edited shell.json can hold
+// either form, so both readers have to cope with "30" as readily as 30 and
+// "true" as readily as true. Shared here rather than kept in step with each
+// other in two QML files (Service.qml reads the SSH settings, Panel.qml the
+// presentation ones).
+
+// Coercion takes an already-looked-up value rather than the settings object,
+// so each caller keeps its own lookup: Service.qml reads its injected
+// settings copy directly, while Panel.qml goes through the base Panel's
+// setting(), which may resolve manifest defaults of its own.
+function settingValue(settings, name, fallback) {
+  var value = settings ? settings[name] : undefined
+  return value === undefined || value === null ? fallback : value
+}
+
+function coerceInt(value, fallback, min, max) {
+  var n = parseInt(String(value), 10)
+  if (!isFinite(n)) n = fallback
+  return Math.max(min, Math.min(max, n))
+}
+
+function coerceBool(value, fallback) {
+  if (typeof value === "boolean") return value
+  var text = String(value).trim().toLowerCase()
+  if (["true", "1", "yes", "on"].indexOf(text) !== -1) return true
+  if (["false", "0", "no", "off"].indexOf(text) !== -1) return false
+  return fallback
+}
+
 // --- Validation for settings that end up as raw ssh argv and are then
 // flattened by ssh into a single string for the remote login shell to
 // re-parse (see refresh() in Service.qml). Both are allow-listed rather than

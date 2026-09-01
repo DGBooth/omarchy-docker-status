@@ -33,18 +33,11 @@ Panel {
   property bool settingsOpen: false
 
   function boolSetting(name, fallback) {
-    var value = setting(name, fallback)
-    if (typeof value === "boolean") return value
-    var text = String(value).trim().toLowerCase()
-    if (["true", "1", "yes", "on"].indexOf(text) !== -1) return true
-    if (["false", "0", "no", "off"].indexOf(text) !== -1) return false
-    return fallback
+    return Model.coerceBool(setting(name, fallback), fallback)
   }
 
   function intSetting(name, fallback, min, max) {
-    var n = parseInt(String(setting(name, fallback)), 10)
-    if (!isFinite(n)) n = fallback
-    return Math.max(min, Math.min(max, n))
+    return Model.coerceInt(setting(name, fallback), fallback, min, max)
   }
 
   // Linear blend toward the theme's urgent color — 0 stays `from`, 1 lands
@@ -79,6 +72,11 @@ Panel {
   }
 
   function saveSetting(key, value) {
+    // A no-op save still rewrites shell.json and sends the whole config
+    // through a reload round trip. onEditingFinished fires on focus loss
+    // whether or not anything was typed, so closing the panel after a click
+    // into a field would otherwise write an identical entry every time.
+    if (String(setting(key, "")) === String(value)) return
     var live = currentEntry()
     var entry = { id: root.moduleName }
     for (var k in live) if (k !== "id") entry[k] = live[k]
@@ -178,6 +176,10 @@ Panel {
 
       Text {
         visible: root.icon !== ""
+        // Pinned like every other Text here: the glyph is a config value, so
+        // AutoText would parse a stray tag in it as markup instead of just
+        // drawing it.
+        textFormat: Text.PlainText
         text: root.icon
         color: root.barColor
         font.family: root.fontFamily
@@ -188,6 +190,7 @@ Panel {
       }
 
       Text {
+        textFormat: Text.PlainText
         text: root.countText
         color: root.barColor
         font.family: root.fontFamily
@@ -245,6 +248,7 @@ Panel {
             fontFamily: root.fontFamily
             iconComponent: Component {
               Text {
+                textFormat: Text.PlainText
                 text: root.icon !== "" ? root.icon : "🐳"
                 color: root.foreground
                 font.family: root.fontFamily

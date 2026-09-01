@@ -47,14 +47,11 @@ Item {
   readonly property int connectTimeoutSec: intSetting("connectTimeoutSec", 5, 1, 30)
 
   function setting(name, fallback) {
-    var value = settings ? settings[name] : undefined
-    return value === undefined || value === null ? fallback : value
+    return Model.settingValue(settings, name, fallback)
   }
 
   function intSetting(name, fallback, min, max) {
-    var n = parseInt(String(setting(name, fallback)), 10)
-    if (!isFinite(n)) n = fallback
-    return Math.max(min, Math.min(max, n))
+    return Model.coerceInt(setting(name, fallback), fallback, min, max)
   }
 
   function refresh() {
