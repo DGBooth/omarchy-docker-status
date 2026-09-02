@@ -75,6 +75,40 @@ function truncateField(value) {
   return s.length > MAX_FIELD_LENGTH ? s.substring(0, MAX_FIELD_LENGTH - 1) + "…" : s
 }
 
+// --- Result framing for the bounded SSH wrapper (see refresh() in
+// Service.qml). The wrapper ends its output with a sentinel carrying ssh's
+// own exit status, because a pipeline would otherwise report `head`'s status
+// instead. The sentinel doubles as an integrity marker: `head -c` cuts the
+// stream the moment the byte cap is hit, so if the sentinel is missing the
+// output is a fragment and must not be parsed as a result.
+//
+// It is a truncation marker, not an authentication one - a host that
+// controls its own stdout could emit a matching line, but that gains it
+// nothing it couldn't get by exiting 0 with the same content.
+var RC_SENTINEL_RE = /\n?__docker_status_rc=(-?\d+)__\s*$/
+
+function readResult(raw) {
+  var text = String(raw || "")
+  var m = text.match(RC_SENTINEL_RE)
+  if (!m) return { overflowed: true, exitCode: null, output: "" }
+  return { overflowed: false, exitCode: parseInt(m[1], 10), output: text.substring(0, m.index) }
+}
+
+// Remote diagnostics are host-influenced text that ends up in the bar's
+// tooltip, rendered by a shell-owned component this plugin doesn't control.
+// Collapse to a single bounded line of printable characters so what leaves
+// here is inert however that component decides to render it, rather than
+// relying on it choosing PlainText (it does today, but that isn't this
+// plugin's to guarantee).
+function sanitizeDiagnostic(text, maxLength) {
+  var s = String(text || "")
+  s = s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+  s = s.replace(/[<>]/g, "")
+  s = s.replace(/\s+/g, " ").trim()
+  if (s.length > maxLength) s = s.substring(0, maxLength - 1) + "\u2026"
+  return s
+}
+
 // Severity scale shared by a single container and by the aggregate bar
 // readout: 0 = fine, 1 = worth a glance (starting/paused/created/restarting),
 // 2 = down (exited, dead) or actively unhealthy.

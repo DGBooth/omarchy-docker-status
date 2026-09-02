@@ -177,6 +177,25 @@ can't guarantee anything about cleanup on the remote host if the connection
 drops mid-command, which is why the forced-command restriction in step 6
 above matters independently of it.
 
-At most 500 containers are listed in the dropdown; above that the panel says
-how many it's showing. The bar's running/total count is not capped — it
-reflects every container the host reported either way.
+Output is bounded at the producer, not after the fact: the SSH call runs
+inside a fixed wrapper (`sh -c`, with every value passed as a positional
+parameter so the script itself stays a constant) that pipes it through
+`head -c` with a 256 KiB cap, and `timeout` bounds the call's duration
+independently of the widget's own watchdog. Hitting the byte cap closes the
+pipe, so `ssh` takes `SIGPIPE` and the poll ends there rather than being
+drained — a host that floods cannot grow the shell's memory for the length
+of the poll window.
+
+The wrapper ends its output with a sentinel carrying `ssh`'s real exit
+status, since a pipeline would otherwise report `head`'s. Its absence means
+the cap cut the stream, which is treated as a **failure**, not a partial
+result: the widget keeps showing the last good snapshot alongside the error
+rather than reporting counts derived from a fragment. Counts are therefore
+complete whenever they're shown at all.
+
+At most 500 containers are *listed* in the dropdown; above that the panel
+says how many of the total it's showing. That's a rendering limit only — the
+bar's running/total reflects every container the host reported.
+
+This needs `sh`, `timeout`, and `head` locally (coreutils; present on any
+Omarchy install) in addition to `ssh`.

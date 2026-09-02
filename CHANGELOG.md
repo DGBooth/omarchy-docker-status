@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.4
+
+Second security review round — the output bounds in 1.0.2/1.0.3 were
+consumer-side and did not actually bound the producer.
+
+- SSH now runs inside a fixed bounded wrapper rather than being invoked
+  directly. `StdioCollector` buffers everything it is handed until the
+  process exits, so truncating in QML happened only *after* a hostile or
+  misconfigured host had already streamed for the whole poll window. The
+  wrapper pipes through `head -c` (256 KiB cap) and `timeout`, so hitting
+  the cap closes the pipe and `ssh` takes `SIGPIPE` immediately. Every
+  value is passed as a positional parameter, leaving the script text a
+  constant with no quoting boundary.
+- Overflow is now a failure with fail-closed semantics. Previously a
+  truncated payload was parsed anyway, which made the "counts cover every
+  row" guarantee false exactly when it mattered. On overflow the widget
+  retains the last good snapshot and reports the error; counts are complete
+  whenever they are shown.
+- The wrapper emits a sentinel carrying ssh's real exit status (a pipeline
+  reports `head`'s otherwise); its absence is what detects truncation,
+  which is byte-exact where comparing JS string length to a byte cap is not.
+- Remote diagnostics are sanitized — control characters and angle brackets
+  stripped, whitespace collapsed, length bounded — before reaching the bar
+  tooltip. That renderer does pin `Text.PlainText` today
+  (`plugins/bar/Bar.qml`), but it is shell-owned and not this plugin's to
+  guarantee.
+
 ## 1.0.3
 
 Follow-up review of the 1.0.2 hardening, which turned up two bugs in it:

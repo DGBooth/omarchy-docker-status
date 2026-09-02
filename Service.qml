@@ -101,14 +101,17 @@ Item {
     // is what pins the key in known_hosts, so by the time this runs there's
     // nothing left to accept. If that step was skipped this fails closed
     // with "Host key verification failed", which names the actual problem.
+    //
+    // Every value goes in as a positional parameter ($1..$5), never
+    // interpolated into wrapperScript — that string is a constant, so there
+    // is no quoting boundary here to get wrong.
     psProcess.command = [
-      "ssh",
-      "-o", "BatchMode=yes",
-      "-o", "ConnectTimeout=" + connectTimeoutSec,
-      "-o", "StrictHostKeyChecking=yes",
-      "--",
-      target,
-      dockerPath, "ps", "-a", "--format", "{{.Names}}@{{.State}}@{{.Status}}"
+      "sh", "-c", wrapperScript, "sh",
+      target,                         // $1
+      dockerPath,                     // $2
+      String(maxOutputBytes),         // $3
+      String(connectTimeoutSec + 5),  // $4 — ssh's own deadline
+      String(connectTimeoutSec)       // $5
     ]
     psProcess.running = true
     // Reap a hung call well inside the refresh interval — a flaky link can
@@ -118,21 +121,27 @@ Item {
     pollWatchdog.restart()
   }
 
-  // A hostile or just very busy remote host could return far more output
-  // than any real `docker ps` needs to — cap the whole payload before it
-  // even gets split into lines, on top of parseContainers' own per-row and
-  // per-field caps, so one poll can't hold an unbounded string in memory.
-  readonly property int maxRawOutputLength: 262144 // 256 KiB
+  // The cap is enforced at the *producer*, by `head -c` inside the wrapper:
+  // StdioCollector buffers whatever it is given until the process exits, so
+  // truncating here in QML would come far too late — a hostile or broken
+  // host could stream for the whole poll window first. Hitting the cap
+  // closes the pipe, ssh takes SIGPIPE, and the poll ends immediately.
+  // 256 KiB is ~5000 containers' worth; the display cap bites long before.
+  readonly property int maxOutputBytes: 262144 // 256 KiB
 
-  // stderr gets the same treatment for the same reason — StdioCollector has
-  // no size limit of its own, so trimming and splitting an unbounded string
-  // just to read its first line would multiply a flood into a large array.
-  readonly property int maxStderrLength: 8192
+  // Fixed wrapper. `head -c` bounds the bytes, `timeout` bounds the time
+  // independently of the QML watchdog below, and the trailing sentinel
+  // carries ssh's real exit status — a pipeline would otherwise report
+  // head's. The sentinel's absence is how truncation is detected, which is
+  // byte-exact in a way comparing string lengths against a byte cap is not.
+  readonly property string wrapperScript:
+    '{ timeout -k 2 "$4" ssh -o BatchMode=yes -o ConnectTimeout="$5" ' +
+    '-o StrictHostKeyChecking=yes -- "$1" "$2" ps -a ' +
+    '--format "{{.Names}}@{{.State}}@{{.Status}}" 2>&1; ' +
+    'printf "\\n__docker_status_rc=%s__\\n" "$?"; } | head -c "$3"'
 
   function applyOutput(raw) {
-    var text = String(raw || "")
-    if (text.length > maxRawOutputLength) text = text.substring(0, maxRawOutputLength)
-    var parsed = Model.parseContainers(text)
+    var parsed = Model.parseContainers(String(raw || ""))
     containers = Model.sortContainers(parsed.containers)
     // Counted across every row the host reported, not just the ones the
     // list renders, so the bar stays truthful past the display cap.
@@ -151,19 +160,28 @@ Item {
     lastError = "Timed out after " + (connectTimeoutSec + 10) + "s — no response from " + target
   }
 
-  function applyFailure(exitCode, stderrText) {
+  // Overflow is a failure, not a partial success: counts taken from a
+  // truncated payload would understate the host while looking authoritative.
+  // Like every failure path here, this leaves containers/counts untouched,
+  // so the panel keeps showing the last good snapshot alongside the error
+  // rather than a fragment presented as complete.
+  function applyOverflow() {
     connected = false
     lastUpdatedMs = Date.now()
-    var text = String(stderrText || "")
-    if (text.length > maxStderrLength) text = text.substring(0, maxStderrLength)
-    text = text.trim()
-    if (text === "") text = "ssh exited with code " + exitCode
+    lastError = "Output exceeded " + Math.round(maxOutputBytes / 1024)
+      + " KiB — refusing to parse a truncated result"
+  }
+
+  function applyFailure(exitCode, diagnosticText) {
+    connected = false
+    lastUpdatedMs = Date.now()
     // ssh's own diagnostics are already terse ("Connection refused",
     // "Permission denied (publickey)."); anything from docker itself on a
-    // reachable host is usually one line too. Either way, one line is what
-    // the panel has room for.
-    var firstLine = text.split("\n")[0]
-    lastError = firstLine.length > 160 ? firstLine.substring(0, 157) + "…" : firstLine
+    // reachable host is usually one line too. sanitizeDiagnostic collapses
+    // whatever came back to a single bounded line of printable text before
+    // it can reach the bar tooltip.
+    var text = Model.sanitizeDiagnostic(diagnosticText, 160)
+    lastError = text === "" ? "ssh exited with code " + exitCode : text
   }
 
   Timer {
@@ -211,14 +229,28 @@ Item {
       // still armed, and the next poll can easily start inside its 3s
       // window — at which point it would fire and SIGKILL a healthy call.
       killEscalation.stop()
-      // A process killed by a signal reports CrashExit with an exitCode
-      // that carries no meaning (notably, it is not guaranteed non-zero),
-      // so checking the code alone could read a killed poll as a clean one
-      // and parse whatever partial stdout it left behind as a real result.
-      // Same check the first-party widgets use.
-      if (exitCode === 0 && exitStatus === 0) root.applyOutput(psStdout.text)
-      else if (root.pollTimedOut) root.applyTimeout()
-      else root.applyFailure(exitCode, psStderr.text)
+      // The wrapper's own exit code belongs to `head`, not to ssh, so the
+      // sentinel is the authority on what actually happened. A process
+      // killed by a signal reports CrashExit with an exitCode that carries
+      // no meaning either, and never got to print a sentinel — both cases
+      // land in the branches below rather than being parsed as a result.
+      if (root.pollTimedOut) { root.applyTimeout(); return }
+      var result = Model.readResult(psStdout.text)
+      if (result.overflowed) {
+        // psStderr carries only the wrapper's own diagnostics — a missing
+        // `timeout`/`head`, an sh syntax error. Remote stderr never reaches
+        // it, having been merged into the bounded pipe by 2>&1, so it is
+        // not a host-controlled stream. Prefer it when it has something to
+        // say: "sh: timeout: not found" is the real story, and reporting
+        // an overflow there would be actively misleading.
+        var wrapperError = Model.sanitizeDiagnostic(psStderr.text, 160)
+        if (wrapperError !== "") root.applyFailure(exitCode, wrapperError)
+        else if (exitStatus !== 0) root.applyFailure(exitCode, "ssh wrapper terminated unexpectedly")
+        else root.applyOverflow()
+        return
+      }
+      if (result.exitCode !== 0) { root.applyFailure(result.exitCode, result.output); return }
+      root.applyOutput(result.output)
     }
   }
 
