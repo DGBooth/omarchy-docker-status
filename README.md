@@ -4,6 +4,8 @@ Shows the running/total container count for a remote Docker host in the
 Omarchy bar, checked over SSH. Click it for a dropdown listing every
 container by name and status, worst-first.
 
+<img width="700" height="900" alt="dropdown" src="https://github.com/user-attachments/assets/240e0d0a-d960-463d-b566-598d3d6efcf6" />
+
 ## Setup
 
 This widget runs `ssh` non-interactively and can never answer a password
